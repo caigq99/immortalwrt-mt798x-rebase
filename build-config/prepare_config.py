@@ -25,12 +25,20 @@ def verify(root):
                 'CONFIG_PACKAGE_luci-app-autoreboot', 'CONFIG_PACKAGE_luci-app-arpbind',
                 'CONFIG_KERNEL_CGROUP_BPF', 'CONFIG_KERNEL_BPF_STREAM_PARSER',
                 'CONFIG_KERNEL_BPF_EVENTS', 'CONFIG_KERNEL_DEBUG_INFO_BTF',
-                'CONFIG_PACKAGE_kmod-sched-bpf', 'CONFIG_PACKAGE_kmod-xdp-sockets-diag']:
+                'CONFIG_PACKAGE_kmod-sched-bpf', 'CONFIG_PACKAGE_kmod-xdp-sockets-diag',
+                # 2026-12-06 用户自选：Passwall2 + OpenClash + MaoFan 必须编进去，
+                # 任一缺失说明 feed 或本地包没接上，尽早失败而不是发一个缺插件的固件。
+                'CONFIG_PACKAGE_luci-app-passwall2', 'CONFIG_PACKAGE_luci-app-openclash',
+                'CONFIG_PACKAGE_luci-theme-maofan', 'CONFIG_PACKAGE_luci-app-maofan',
+                'CONFIG_PACKAGE_maofan-data', 'CONFIG_PACKAGE_maofan-stun',
+                'CONFIG_PACKAGE_nlbwmon']:
         assert config.get(key) == 'y', f'必要配置未生效：{key}'
     for key in ['CONFIG_TARGET_MULTI_PROFILE', 'CONFIG_PACKAGE_kmod-mt7915e',
-                'CONFIG_PACKAGE_luci-app-openclash', 'CONFIG_PACKAGE_luci-app-passwall',
+                'CONFIG_PACKAGE_luci-app-passwall',
                 'CONFIG_PACKAGE_luci-app-daed']:
         assert config.get(key, 'n') == 'n', f'意外启用：{key}'
+    # 2026-12-06 用户自选：允许 luci-app-openclash 与 luci-app-passwall2。
+    # Passwall v1（luci-app-passwall）仍禁止；Passwall2 是不同包名，不在此列。
     dts = (root / 'target/linux/mediatek/dts-ext/mt7986a-xiaomi-redmi-router-ax6000-mtkuboot.dts').read_text()
     assert re.search(r'reg\s*=\s*<0x600000\s+0x6e00000>', dts), '上游 110M 分区布局已改变，请人工核查'
     print('单设备、厂商无线驱动、110M 分区及精简配置检查通过')
