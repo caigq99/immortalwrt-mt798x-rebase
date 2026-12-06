@@ -4,6 +4,14 @@ on:
   schedule:
     # UTC 周四 17:00 = 北京时间周五 01:00。
     - cron: '0 17 * * 4'
+  push:
+    # 用户自选改动（2026-12-06）：推配置即编译，不用再手动点 Actions。
+    # check_release.py 按 build-config + workflow 内容算 tag，配置变了 tag 就变，
+    # 没有对应 Release 就会编，不用再手动点 Run workflow；README 单独更新不触发（paths 未含 README）。
+    branches: [codex/build-ax6000]
+    paths:
+      - 'build-config/**'
+      - '.github/workflows/ax6000-mtk-25.12.yml'
   workflow_dispatch:
     inputs:
       force:
@@ -74,8 +82,48 @@ jobs:
       - name: 更新并安装 feeds
         working-directory: firmware
         run: |
+          # 用户自选 Passwall2 + OpenClash（2026-12-06）：
+          # 上游 feeds.conf.default 只有 immortalwrt/openwrt 的 packages/luci 等，
+          # 不含 passwall2 / openclash，必须在这里追加，否则包找不到。
+          # Passwall2 已从 xiaorouji 迁移到 Openwrt-Passwall 组织，旧地址 404，
+          # 核心 xray-core / sing-box 在 openwrt-passwall-packages 里。
+          cat >> feeds.conf.default <<'EOF'
+          src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main
+          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main
+          src-git openclash https://github.com/vernesong/OpenClash.git;master
+          EOF
+          # 用户自选 MaoFan 猫点饭主题（2026-12-06，已获用户确认）：
+          # 上游 README 的集成方法：把仓库 packages/ 下 4 个目录复制到源码树 package/maofan/。
+          # 固定到已核实的提交，避免 main 分支后续变动影响本次构建。
+          rm -rf /tmp/maofan-theme
+          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan-theme
+          git -C /tmp/maofan-theme checkout fdb4a231da7fc8f1bf989ec2ff5b2da5ed925ec1
+          mkdir -p package/maofan
+          cp -r /tmp/maofan-theme/packages/. package/maofan/
+          for pkg in luci-app-maofan luci-theme-maofan maofan-data maofan-stun; do
+            test -f "package/maofan/$pkg/Makefile" || { echo "MaoFan 缺少包: $pkg"; exit 1; }
+          done
+          # 设为默认主题：主题包自带的 uci-defaults 只注册主题、不激活。
+          # /etc/uci-defaults 下的脚本在首次开机执行一次后删除；补上默认主题设置，
+          # 再加一个 99- 脚本兜底，确保其它主题的 defaults 不会把它盖回去。
+          cat > package/maofan/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan <<'EOF'
+          #!/bin/sh
+          uci -q set luci.themes.Maofan=/luci-static/maofan
+          uci -q set luci.main.mediaurlbase='/luci-static/maofan'
+          uci commit luci
+          exit 0
+          EOF
+          cat > package/maofan/luci-theme-maofan/root/etc/uci-defaults/99-maofan-default <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.mediaurlbase='/luci-static/maofan'
+          uci commit luci
+          exit 0
+          EOF
+          chmod +x package/maofan/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan package/maofan/luci-theme-maofan/root/etc/uci-defaults/99-maofan-default
+          ls package/maofan/
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          ./scripts/feeds install luci-app-passwall2 luci-app-openclash
       - name: 生成并验证单设备精简配置
         run: |
           python3 management/build-config/prepare_config.py firmware management/build-config/compact.config
