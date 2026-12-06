@@ -123,6 +123,23 @@ jobs:
           ls package/maofan/
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # Rust 1.96.0 构建修复（2026-12-06，用户已确认按上游修法改，run #2 失败原因）：
+          # immortalwrt/packages openwrt-25.12 的 lang/rust/Makefile 仍是
+          # --set=llvm.download-ci-llvm=true，Rust bootstrap 去下载的
+          # rust-dev-1.96.0-x86_64-unknown-linux-gnu.tar.xz 已被 Rust 官方删掉
+          # （404，重试 4 次），导致 package/feeds/packages/rust [host] 编译失败、
+          # make world Error 2。OpenWrt 上游已把同文件改成 false（本地编 LLVM）。
+          # 该文件来自 feeds/packages，必须在 feeds update 之后、编译之前改。
+          # 拉起 Rust host 编译的是 Passwall2 的 Shadowsocks Rust 客户端：
+          # luci-app-passwall2 的 INCLUDE_Shadowsocks_Rust_Client 在 aarch64 上默认 y，
+          # 选上 shadowsocks-rust-sslocal，而 shadowsocks-rust 的 Makefile 写明
+          # PKG_BUILD_DEPENDS:=rust/host。本地编 LLVM 会比下载慢约 1 小时，
+          # 预计总耗时约 2.5–3.5 小时，仍在 workflow 的 360 分钟超时内。
+          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
+          grep -q -- '--set=llvm.download-ci-llvm=true' "$RUST_MAKEFILE" || { echo "Rust Makefile 未找到 download-ci-llvm=true，行内容可能已变，请人工核查"; grep -n "download-ci-llvm" "$RUST_MAKEFILE" || true; exit 1; }
+          sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MAKEFILE"
+          grep -q -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE" || { echo "Rust Makefile 改写失败"; exit 1; }
+          grep -n "download-ci-llvm" "$RUST_MAKEFILE"
           ./scripts/feeds install luci-app-passwall2 luci-app-openclash
       - name: 生成并验证单设备精简配置
         run: |
