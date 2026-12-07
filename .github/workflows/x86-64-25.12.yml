@@ -1,0 +1,177 @@
+name: x86_64 通用虚拟机版 25.12
+
+on:
+  push:
+    # 推配置即编译，不用再手动点 Actions。
+    # check_release_x86.py 按官方源码 + build-config-x86-64 内容算 tag，配置变了 tag 就变，
+    # 没有对应 Release 就会编译。
+    branches: [codex/build-ax6000]
+    paths:
+      - 'build-config-x86-64/**'
+      - '.github/workflows/x86-64-25.12.yml'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 强制编译（即使当前源码和配置已发布）
+        type: boolean
+        default: false
+      check_only:
+        description: 仅检查同步和构建判定，不编译
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: x86-64-25.12
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+
+jobs:
+  check:
+    name: 检查官方源码与发布记录
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      tag: ${{ steps.check.outputs.tag }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 检查当前源码与配置是否已成功发布
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ inputs.force }}
+        run: python3 build-config-x86-64/check_release_x86.py
+
+  build:
+    name: 编译并发布 x86_64 固件
+    needs: check
+    if: needs.check.outputs.build == 'true' && inputs.check_only != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: 读取管理配置
+        uses: actions/checkout@v4
+        with:
+          path: management
+      - name: 获取官方 25.12.2 源码
+        uses: actions/checkout@v4
+        with:
+          # 底子是官方 ImmortalWrt，不用 mt798x-rebase 的源码；
+          # ref 用 check job 解析出的标签提交号（v25.12.2，提交 4fc16f2）。
+          repository: immortalwrt/immortalwrt
+          ref: ${{ needs.check.outputs.sha }}
+          path: firmware
+          persist-credentials: false
+      - name: 安装编译依赖
+        run: |
+          sudo timedatectl set-timezone Asia/Shanghai
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev python3 python3-setuptools python3-pyelftools rsync swig unzip zlib1g-dev file wget curl patch quilt subversion xsltproc libelf-dev libtool autoconf automake cmake ninja-build pkgconf ccache bzip2 zstd qemu-utils dosfstools mtools
+          df -h
+      - name: 更新并安装 feeds
+        working-directory: firmware
+        run: |
+          # 用户自选 Passwall2 + OpenClash（与 AX6000 版相同）：
+          # 官方 feeds.conf.default 只有 immortalwrt/openwrt 的 packages/luci 等，
+          # 不含 passwall2 / openclash，必须在这里追加，否则包找不到。
+          # Passwall2 已从 xiaorouji 迁移到 Openwrt-Passwall 组织，旧地址 404，
+          # 核心 xray-core / sing-box 在 openwrt-passwall-packages 里。
+          cat >> feeds.conf.default <<'EOF'
+          src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main
+          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git;main
+          src-git openclash https://github.com/vernesong/OpenClash.git;master
+          EOF
+          # 用户自选 MaoFan 猫点饭主题（与 AX6000 版相同）：
+          # 上游 README 的集成方法：把仓库 packages/ 下 4 个目录复制到源码树 package/maofan/。
+          # 固定到已核实的提交，避免 main 分支后续变动影响本次构建。
+          rm -rf /tmp/maofan-theme
+          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan-theme
+          git -C /tmp/maofan-theme checkout fdb4a231da7fc8f1bf989ec2ff5b2da5ed925ec1
+          mkdir -p package/maofan
+          cp -r /tmp/maofan-theme/packages/. package/maofan/
+          for pkg in luci-app-maofan luci-theme-maofan maofan-data maofan-stun; do
+            test -f "package/maofan/$pkg/Makefile" || { echo "MaoFan 缺少包: $pkg"; exit 1; }
+          done
+          # 设为默认主题：主题包自带的 uci-defaults 只注册主题、不激活。
+          # /etc/uci-defaults 下的脚本在首次开机执行一次后删除；补上默认主题设置，
+          # 再加一个 99- 脚本兜底，确保其它主题的 defaults 不会把它盖回去。
+          cat > package/maofan/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan <<'EOF'
+          #!/bin/sh
+          uci -q set luci.themes.Maofan=/luci-static/maofan
+          uci -q set luci.main.mediaurlbase='/luci-static/maofan'
+          uci commit luci
+          exit 0
+          EOF
+          cat > package/maofan/luci-theme-maofan/root/etc/uci-defaults/99-maofan-default <<'EOF'
+          #!/bin/sh
+          uci -q set luci.main.mediaurlbase='/luci-static/maofan'
+          uci commit luci
+          exit 0
+          EOF
+          chmod +x package/maofan/luci-theme-maofan/root/etc/uci-defaults/30-luci-theme-maofan package/maofan/luci-theme-maofan/root/etc/uci-defaults/99-maofan-default
+          ls package/maofan/
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # Rust 1.96.0 构建修复（与 AX6000 版相同，run #2 失败原因）：
+          # 2026-12-07 已核实：immortalwrt/packages openwrt-25.12 的 lang/rust/Makefile
+          # 第 79 行仍是 --set=llvm.download-ci-llvm=true，Rust bootstrap 去下载的
+          # rust-dev-1.96.0-x86_64-unknown-linux-gnu.tar.xz 已被 Rust 官方删掉
+          # （404），导致 package/feeds/packages/rust [host] 编译失败、make world Error 2。
+          # x86_64 同样受影响：luci-app-passwall2 的 INCLUDE_Shadowsocks_Rust_Client
+          # 在 x86_64 上默认 y，选上 shadowsocks-rust-sslocal，而 shadowsocks-rust
+          # 的 Makefile 写明 PKG_BUILD_DEPENDS:=rust/host。
+          # 该文件来自 feeds/packages，必须在 feeds update 之后、编译之前改。
+          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
+          grep -q -- '--set=llvm.download-ci-llvm=true' "$RUST_MAKEFILE" || { echo "Rust Makefile 未找到 download-ci-llvm=true，行内容可能已变，请人工核查"; grep -n "download-ci-llvm" "$RUST_MAKEFILE" || true; exit 1; }
+          sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' "$RUST_MAKEFILE"
+          grep -q -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE" || { echo "Rust Makefile 改写失败"; exit 1; }
+          grep -n "download-ci-llvm" "$RUST_MAKEFILE"
+          ./scripts/feeds install luci-app-passwall2 luci-app-openclash
+      - name: 生成并验证 x86_64 精简配置
+        run: |
+          python3 management/build-config-x86-64/prepare_config_x86.py firmware management/build-config-x86-64/x86-64.config
+          cd firmware
+          make defconfig
+          python3 ../management/build-config-x86-64/prepare_config_x86.py --verify .
+          mkdir -p ../release-files
+          cp .config ../release-files/x86-64-build.config
+          ./scripts/diffconfig.sh > ../release-files/x86-64-diff.config
+          ./scripts/feeds list -s > ../release-files/feeds-sources.txt
+          for feed in feeds/*; do
+            if [ -d "$feed/.git" ] || [ -f "$feed/.git" ]; then
+              printf '%s %s\n' "$feed" "$(git -C "$feed" rev-parse HEAD)"
+            fi
+          done > ../release-files/feeds-revisions.txt
+      - name: 下载源码包
+        working-directory: firmware
+        run: make download -j8
+      - name: 编译固件
+        working-directory: firmware
+        run: make -j"$(nproc)" || make -j1 V=s
+      - name: 整理固件和构建信息
+        env:
+          SOURCE_SHA: ${{ needs.check.outputs.sha }}
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          python3 management/build-config-x86-64/prepare_config_x86.py --verify-kernel firmware
+          python3 management/build-config-x86-64/collect_release_x86.py firmware release-files
+      - name: 保存构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: x86-64-25.12-${{ github.run_id }}
+          path: release-files/
+          retention-days: 14
+          if-no-files-found: error
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          SOURCE_SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          # 先上传到草稿，全部成功才发布；失败草稿不会作为成功记录。
+          python3 management/build-config-x86-64/publish_release_x86.py release-files
