@@ -90,7 +90,7 @@ jobs:
           # 上游 README 的集成方法：把仓库 packages/ 下 4 个目录复制到源码树 package/maofan/。
           # 固定到已核实的提交，避免 main 分支后续变动影响本次构建。
           rm -rf /tmp/maofan-theme
-          git clone --depth 1 https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan-theme
+          git clone https://github.com/huladabang/luci-theme-maofan.git /tmp/maofan-theme
           git -C /tmp/maofan-theme checkout fdb4a231da7fc8f1bf989ec2ff5b2da5ed925ec1
           mkdir -p package/maofan
           cp -r /tmp/maofan-theme/packages/. package/maofan/
